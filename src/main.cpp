@@ -238,6 +238,8 @@ static Preferences prefs;
 
 static M5Canvas canvas(&M5Cardputer.Display);
 static void render();
+static void playDealAnimation();
+static int dealT = -1;   // >=0 表示正在播放发牌动画（毫秒）
 
 // ---------------------------------------------------------------- 工具
 static void sortHand(vector<int>& h) {
@@ -440,6 +442,9 @@ static void newGame() {
   G.gameNo++;
   msgUntil = 0;
   turnStart = millis(); aiDelay = 700 + random(700);
+  dirty = true;
+  playDealAnimation();
+  turnStart = millis();
   dirty = true;
 }
 
@@ -828,6 +833,14 @@ static void drawTinyCard(int id, int x, int y, bool faceUp) {
 static void drawAvatar(int x, int y, int p, int role, bool active) {
   static const uint16_t bgc[3] = {rgb(70, 110, 190), rgb(170, 80, 120), rgb(70, 150, 120)};
   static const uint16_t hair[3] = {rgb(60, 40, 30), rgb(120, 60, 30), rgb(30, 30, 40)};
+  if (role == 1) {
+    // 地主：外圈两层金边 + 一点高光
+    canvas.fillRoundRect(x - 4, y - 4, 32, 32, 8, rgb(120, 70, 0));      // 暗边
+    canvas.fillRoundRect(x - 3, y - 3, 30, 30, 7, C_GOLD);               // 金圈
+    canvas.drawRoundRect(x - 2, y - 2, 28, 28, 6, rgb(255, 240, 150));  // 内亮线
+    canvas.drawFastHLine(x + 2, y - 3, 10, TFT_WHITE);                   // 高光
+    canvas.drawFastVLine(x - 3, y + 2, 6, TFT_WHITE);
+  }
   canvas.fillRoundRect(x, y, 24, 24, 4, bgc[p]);
   canvas.drawRoundRect(x, y, 24, 24, 4, active ? TFT_CYAN : C_GOLD);
   if (active) canvas.drawRoundRect(x - 1, y - 1, 26, 26, 5, TFT_CYAN);
@@ -905,7 +918,7 @@ static String roleName(int p) { return G.landlord < 0 ? "" : (p == G.landlord ? 
 
 static void drawSidePlayer(int p) {
   bool left = (p == 2);
-  int ax = left ? 2 : 214;
+  int ax = left ? 5 : 211;
   bool active = (G.cur == p && G.phase != PH_END);
   drawAvatar(ax, 15, p, G.landlord < 0 ? -1 : (p == G.landlord ? 1 : 0), active);
   // 名字
@@ -913,6 +926,7 @@ static void drawSidePlayer(int p) {
   // 剩余张数牌背
   int bx = ax + 5, by = 56;
   int n = G.hand[p].size();
+  if (dealT >= 0) n = std::min(17, std::max(0, (dealT - 250) / 40));
   drawCardBack(bx, by, 14, 19);
   txtOutline(String(n), bx + 7, by + 2, TFT_WHITE, TFT_BLACK, 4, top_center);
   if (n > 0 && n <= 2 && G.phase == PH_PLAY && ((millis() / 400) & 1)) {
@@ -922,6 +936,7 @@ static void drawSidePlayer(int p) {
   // 出牌区
   int areaX = left ? 30 : 210;
   int align = left ? 0 : 2;
+  if (dealT >= 0) return;
   if (G.phase == PH_END) {
     if (!G.hand[p].empty()) drawMidCards(G.hand[p], areaX, 16, 88, align);
     return;
@@ -953,6 +968,10 @@ static void drawBottomBar() {
   if (G.landlord == 0) { canvas.fillRect(3, 127, 8, 4, rgb(200, 30, 30)); canvas.fillRect(2, 130, 10, 2, C_GOLD); }
   else if (G.landlord > 0) { canvas.fillCircle(7, 129, 3, rgb(230, 190, 90)); canvas.drawFastHLine(2, 131, 11, rgb(240, 205, 110)); }
   else canvas.fillCircle(7, 129, 3, rgb(255, 214, 180));
+  if (G.landlord == 0) {
+    canvas.fillRoundRect(0, 123, 86, 12, 3, rgb(90, 60, 5));
+    canvas.drawRoundRect(0, 123, 86, 12, 3, C_GOLD);
+  }
   txt(String("你") + (G.landlord >= 0 ? String(" ") + roleName(0) : String("")) + "  " + G.hand[0].size() + "张", 15, 124, G.landlord == 0 ? C_GOLD : TFT_WHITE, 1);
   // 总分（金币）
   canvas.fillCircle(132, 129, 4, C_GOLD); canvas.drawCircle(132, 129, 4, rgb(180, 120, 0));
@@ -1047,6 +1066,80 @@ static void drawResult() {
     txt(roleName(q), x + 58, ry, q == G.landlord ? C_GOLD : C_TXT2, 1);
     int d = G.deltas[q];
     txt(String(d > 0 ? "+" : "") + d, x + w - 10, ry, d > 0 ? rgb(255, 210, 60) : rgb(140, 180, 255), 2, top_right);
+  }
+}
+
+static float easeOut(float t) { t = t < 0 ? 0 : (t > 1 ? 1 : t); return 1 - (1 - t) * (1 - t) * (1 - t); }
+
+// 发牌动画一帧：t = 已播放毫秒
+//   0-250    中央一叠牌背落下
+//   250-1100 逐张横向滑出摊开（牌背）
+//   1100-1500 从左到右逐张翻面
+static const int DEAL_MS = 1600;
+static void drawDealCards(int t) {
+  int n = G.hand[0].size();
+  int sp = n > 1 ? std::min(16, (236 - HW) / (n - 1)) : 0;
+  int x0 = (240 - ((n - 1) * sp + HW)) / 2;
+  const int sx = 120 - HW / 2, sy = 46;   // 牌堆位置
+  // 剩余在牌堆里的张数
+  int left = 0;
+  for (int i = 0; i < n; i++) if (t < 250 + i * 40) left++;
+  if (t < 250) {
+    // 落下 + 叠起
+    float d = easeOut(t / 250.0f);
+    int yy = sy - (int)((1 - d) * 30);
+    for (int k = 0; k < 5; k++) drawCardBack(sx - k, yy - k, HW, HH);
+  } else if (left > 0) {
+    int layers = std::min(5, (left + 3) / 4);
+    for (int k = 0; k < layers; k++) drawCardBack(sx - k, sy - k, HW, HH);
+  }
+  for (int i = 0; i < n; i++) {
+    int start = 250 + i * 40;
+    if (t < start) continue;
+    float p = easeOut((t - start) / 450.0f);
+    int fx = x0 + i * sp, fy = 89;
+    int x = sx + (int)((fx - sx) * p);
+    int y = sy + (int)((fy - sy) * p) - (int)(sinf(p * 3.14159f) * 10);
+    int flipStart = 1100 + i * 22;
+    float f = (t - flipStart) / 110.0f;
+    if (f <= 0) { drawCardBack(x, y, HW, HH); continue; }
+    if (f >= 1) { drawBigCard(G.hand[0][i], x, y, false, false); continue; }
+    // 翻面：先压扁牌背，再展开正面
+    int w = (int)(HW * fabsf(1 - 2 * f));
+    if (w < 2) w = 2;
+    int cx = x + HW / 2;
+    if (f < 0.5f) drawCardBack(cx - w / 2, y, w, HH);
+    else {
+      canvas.setClipRect(cx - w / 2, y, w, HH + 1);
+      drawBigCard(G.hand[0][i], x, y, false, false);
+      canvas.clearClipRect();
+    }
+  }
+}
+
+static void renderDeal(int t) {
+  dealT = t;
+  drawTable();
+  drawTopBar();
+  drawSidePlayer(2);
+  drawSidePlayer(1);
+  drawDealCards(t);
+  drawBottomBar();
+  canvas.pushSprite(0, 0);
+  dealT = -1;
+}
+
+static void playDealAnimation() {
+  uint32_t t0 = millis();
+  int landed = -1;
+  while (true) {
+    int t = millis() - t0;
+    if (t > DEAL_MS) break;
+    int nowLanded = (t - 250 - 450) / 40;   // 已落到位的牌
+    if (nowLanded > landed && nowLanded >= 0 && nowLanded < 17) { M5Cardputer.Speaker.tone(2400 + nowLanded * 40, 8); landed = nowLanded; }
+    renderDeal(t);
+    M5Cardputer.update();   // 动画期间吃掉按键，避免误触
+    delay(10);
   }
 }
 
