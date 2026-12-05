@@ -1,5 +1,7 @@
 # 斗地主 for M5Stack Cardputer ADV
 
+<img src="docs/cover.png" width="720">
+
 在 Cardputer / Cardputer ADV 上单机玩斗地主：你 vs 两个电脑 AI，叫分制，全中文界面，键盘操作。
 
 <p>
