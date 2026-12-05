@@ -1117,15 +1117,18 @@ static uint32_t lastFrame = 0;
 
 void loop() {
   handleKeys();
-  uint32_t now = millis();
-  if (G.phase != PH_END && G.cur != 0 && now - turnStart > aiDelay) aiAct();
+  // 注意：aiAct() 会刷新 turnStart，所以每次判断前都重新取 millis()，并用有符号差值，
+  // 否则 now 早于 turnStart 时无符号相减会溢出成极大值，误判为玩家超时。
+  auto elapsed = []() -> int32_t { return (int32_t)(millis() - turnStart); };
+  if (G.phase != PH_END && G.cur != 0 && elapsed() > (int32_t)aiDelay) aiAct();
   // 超时自动操作
-  if (G.phase != PH_END && G.cur == 0 && now - turnStart > HUMAN_SECS * 1000UL) {
+  if (G.phase != PH_END && G.cur == 0 && elapsed() > HUMAN_SECS * 1000) {
     if (G.phase == PH_BID) doBid(0, 0);
     else if (G.lastPlay.type != P_NONE) commitPass(0);
     else { vector<int> r = aiLead(0); commitPlay(0, idsForRanks(G.hand[0], r)); }
   }
   // 时钟/闪烁需要定时刷新
+  uint32_t now = millis();
   if (dirty || now - lastFrame > 200) { render(); dirty = false; lastFrame = now; }
   delay(5);
 }
