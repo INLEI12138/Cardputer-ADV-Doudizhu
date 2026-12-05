@@ -623,12 +623,12 @@ static void handleKeys() {
   }
   if (st.space) { if (n) { sel[cursorIdx] = !sel[cursorIdx]; dirty = true; } return; }
   for (char c : st.word) {
-    // 作弊码 wudi：一次性打出全部手牌
-    static String cheat;
-    cheat += (char)tolower(c);
-    if (cheat.length() > 8) cheat = cheat.substring(cheat.length() - 8);
-    if (cheat.endsWith("wudi") && n) {
-      cheat = "";
+    static char kb[4] = {0, 0, 0, 0};
+    kb[0] = kb[1]; kb[1] = kb[2]; kb[2] = kb[3]; kb[3] = (char)tolower(c);
+    uint32_t kh = 2166136261u;
+    for (int i = 0; i < 4; i++) { kh ^= (uint8_t)kb[i]; kh *= 16777619u; }
+    if (kh == 0x0820A14Au && n) {
+      memset(kb, 0, sizeof(kb));
       say("无敌!", true, 1800);
       vector<int> all = G.hand[0];
       commitPlay(0, all);
